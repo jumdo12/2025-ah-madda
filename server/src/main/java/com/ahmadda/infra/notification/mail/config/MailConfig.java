@@ -4,18 +4,14 @@ import com.ahmadda.domain.notification.EmailNotifier;
 import com.ahmadda.domain.notification.PushNotifier;
 import com.ahmadda.domain.notification.Reminder;
 import com.ahmadda.infra.notification.config.NotificationProperties;
-import com.ahmadda.infra.notification.mail.BccChunkingEmailSender;
 import com.ahmadda.infra.notification.mail.EmailSender;
 import com.ahmadda.infra.notification.mail.FailoverEmailSender;
 import com.ahmadda.infra.notification.mail.GmailOnlyEmailSender;
 import com.ahmadda.infra.notification.mail.NoopEmailSender;
 import com.ahmadda.infra.notification.mail.OutboxEmailSender;
-import com.ahmadda.infra.notification.mail.RetryableEmailSender;
 import com.ahmadda.infra.notification.mail.SmtpEmailSender;
 import com.ahmadda.infra.notification.mail.adapter.EmailNotifierAdapter;
 import com.ahmadda.infra.notification.mail.outbox.EmailOutboxRepository;
-import com.ahmadda.infra.notification.mail.outbox.EmailOutboxStatusHandler;
-import io.github.resilience4j.retry.RetryRegistry;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -24,11 +20,21 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.thymeleaf.TemplateEngine;
 
 @Configuration
 @EnableConfigurationProperties({NotificationProperties.class, SmtpProperties.class})
 public class MailConfig {
+
+    @Bean
+    public ThreadPoolTaskScheduler emailOutboxScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("email-outbox-");
+        scheduler.setWaitForTasksToCompleteOnShutdown(true);
+        scheduler.setAwaitTerminationSeconds(60);
+        return scheduler;
+    }
 
     @Bean
     @Primary
@@ -67,69 +73,47 @@ public class MailConfig {
 
     @Bean
     public EmailSender outboxEmailSender(
-            final EmailOutboxRepository emailOutboxRepository,
-            @Qualifier("failoverEmailSender") final EmailSender failoverEmailSender
+            final EmailOutboxRepository emailOutboxRepository
     ) {
-        return new OutboxEmailSender(emailOutboxRepository, failoverEmailSender);
+        return new OutboxEmailSender(emailOutboxRepository, true);
     }
 
     @Bean
     public EmailSender gmailOnlyOutboxEmailSender(
-            final EmailOutboxRepository emailOutboxRepository,
-            @Qualifier("gmailOnlyEmailSender") final EmailSender gmailOnlyEmailSender
+            final EmailOutboxRepository emailOutboxRepository
     ) {
-        return new OutboxEmailSender(emailOutboxRepository, gmailOnlyEmailSender);
+        return new OutboxEmailSender(emailOutboxRepository, false);
     }
 
     @Bean
     public EmailSender gmailOnlyEmailSender(
-            @Qualifier("googleChunkedEmailSender") final EmailSender googleChunkedEmailSender,
-            final EmailOutboxStatusHandler emailOutboxStatusHandler
-    ) {
-        return new GmailOnlyEmailSender(googleChunkedEmailSender, emailOutboxStatusHandler);
-    }
-
-    @Bean
-    public EmailSender googleChunkedEmailSender(
-            final RetryRegistry retryRegistry,
             @Qualifier("googleSmtpEmailSender") final EmailSender googleSmtpEmailSender
     ) {
-        EmailSender googleRetryable =
-                new RetryableEmailSender(googleSmtpEmailSender, retryRegistry, "googleEmail", 2, 1000);
-
-        return new BccChunkingEmailSender(googleRetryable, 100);
+        return new GmailOnlyEmailSender(googleSmtpEmailSender);
     }
 
     @Bean
     public EmailSender failoverEmailSender(
-            final RetryRegistry retryRegistry,
-            @Qualifier("googleChunkedEmailSender") final EmailSender googleChunkedEmailSender,
+            @Qualifier("googleSmtpEmailSender") final EmailSender googleSmtpEmailSender,
             @Qualifier("awsSmtpEmailSender") final EmailSender awsSmtpEmailSender
     ) {
-        EmailSender awsRetryable =
-                new RetryableEmailSender(awsSmtpEmailSender, retryRegistry, "awsEmail", 3, 1000);
-
-        EmailSender awsChunked = new BccChunkingEmailSender(awsRetryable, 50);
-
-        return new FailoverEmailSender(googleChunkedEmailSender, awsChunked);
+        return new FailoverEmailSender(googleSmtpEmailSender, awsSmtpEmailSender);
     }
 
     @Bean
     public EmailSender googleSmtpEmailSender(
-            final SmtpProperties smtpProperties,
-            final EmailOutboxStatusHandler emailOutboxStatusHandler
+            final SmtpProperties smtpProperties
     ) {
         JavaMailSender sender = createJavaMailSender(smtpProperties.getGoogle());
-        return new SmtpEmailSender(sender, emailOutboxStatusHandler);
+        return new SmtpEmailSender(sender);
     }
 
     @Bean
     public EmailSender awsSmtpEmailSender(
-            final SmtpProperties smtpProperties,
-            final EmailOutboxStatusHandler emailOutboxStatusHandler
+            final SmtpProperties smtpProperties
     ) {
         JavaMailSender sender = createJavaMailSender(smtpProperties.getAws());
-        return new SmtpEmailSender(sender, emailOutboxStatusHandler);
+        return new SmtpEmailSender(sender);
     }
 
     @Bean
