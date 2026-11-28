@@ -3,6 +3,7 @@ package com.ahmadda.infra.notification.mail;
 import com.ahmadda.domain.notification.EmailDeliveryStatus;
 import com.ahmadda.infra.notification.mail.outbox.EmailOutbox;
 import com.ahmadda.infra.notification.mail.outbox.EmailOutboxRepository;
+import com.ahmadda.infra.notification.mail.outbox.EmailOutboxDispatcher;
 import com.ahmadda.support.IntegrationTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -12,9 +13,11 @@ import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.transaction.IllegalTransactionStateException;
 
 import java.util.List;
+import java.time.LocalDateTime;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -31,6 +34,9 @@ class OutboxEmailSenderTest extends IntegrationTest {
 
     @Autowired
     private EmailOutboxRepository emailOutboxRepository;
+
+    @Autowired
+    private EmailOutboxDispatcher dispatcher;
 
     @AfterEach
     void tearDown() {
@@ -102,18 +108,20 @@ class OutboxEmailSenderTest extends IntegrationTest {
         sut.sendEventEmails(1L, recipients, subject, body);
 
         // then
+        assertThat(dispatcher.dispatchDue(LocalDateTime.now())).isZero();
         verify(emailSender, never()).sendEmails(anyList(), anyString(), anyString());
 
         // afterCommit 트리거
         TestTransaction.flagForCommit();
         TestTransaction.end();
+        dispatcher.dispatchDue(LocalDateTime.now());
 
         // 커밋 후 delegate 호출 확인
         await().untilAsserted(() -> verify(emailSender, times(1)).sendEmails(recipients, subject, body));
     }
 
     @Test
-    void Failover_발송은_50명씩_독립적으로_비동기_처리한다() {
+    void Failover_발송은_50명씩_독립적으로_DB에서_가져와_처리한다() {
         var recipients = IntStream.range(0, 121)
                 .mapToObj(index -> "recipient" + index + "@example.invalid")
                 .toList();
@@ -123,6 +131,9 @@ class OutboxEmailSenderTest extends IntegrationTest {
 
         TestTransaction.flagForCommit();
         TestTransaction.end();
+        dispatcher.dispatchDue(LocalDateTime.now());
+        dispatcher.dispatchDue(LocalDateTime.now());
+        dispatcher.dispatchDue(LocalDateTime.now());
 
         await().untilAsserted(() -> {
             verify(emailSender).sendEmails(recipients.subList(0, 50), "chunked", "body");

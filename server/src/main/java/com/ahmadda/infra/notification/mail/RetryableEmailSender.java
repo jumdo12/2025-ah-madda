@@ -38,7 +38,7 @@ public class RetryableEmailSender implements EmailSender {
                 RetryConfig.custom()
                         .maxAttempts(maxAttempts)
                         .intervalFunction(IntervalFunction.ofExponentialBackoff(waitMillis, 2.0))
-                        .retryOnException(this::isRetryable)
+                        .retryOnException(RetryableEmailSender::isRetryable)
                         .failAfterMaxAttempts(true)
                         .build()
         );
@@ -69,7 +69,7 @@ public class RetryableEmailSender implements EmailSender {
         }
     }
 
-    private boolean isRetryable(final Throwable ex) {
+    public static boolean isRetryable(final Throwable ex) {
         var exceptions = new ArrayDeque<Throwable>();
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         exceptions.add(ex);

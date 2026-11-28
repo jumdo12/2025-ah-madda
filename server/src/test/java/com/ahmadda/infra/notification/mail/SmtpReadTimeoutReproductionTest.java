@@ -1,6 +1,5 @@
 package com.ahmadda.infra.notification.mail;
 
-import com.ahmadda.infra.notification.mail.outbox.EmailOutboxStatusHandler;
 import io.github.resilience4j.retry.RetryRegistry;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
@@ -24,7 +23,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -85,8 +83,7 @@ class SmtpReadTimeoutReproductionTest {
     void 일시적인_SMTP_장애가_회복되면_백오프_재시도로_전체_수신자에게_발송한다() throws Exception {
         try (var server = new DelayedSmtpServer(0, 2)) {
             var recipients = List.of("one@example.invalid", "two@example.invalid", "three@example.invalid");
-            var statusHandler = mock(EmailOutboxStatusHandler.class);
-            SmtpEmailSender smtpSender = spy(createSender(server, statusHandler));
+            SmtpEmailSender smtpSender = spy(createSender(server));
             var registry = RetryRegistry.ofDefaults();
             EmailSender retryable = new RetryableEmailSender(smtpSender, registry, "smtpRecovery", 4, 30);
             var waits = new java.util.ArrayList<Long>();
@@ -97,15 +94,19 @@ class SmtpReadTimeoutReproductionTest {
 
             assertThat(waits).containsExactly(30L, 60L);
             assertThat(server.acceptedMessages.get()).isEqualTo(1);
+            assertThat(server.acceptedRecipients.get()).isEqualTo(3);
             verify(smtpSender, times(3)).sendEmails(recipients, SUBJECT, BODY);
-            for (String recipient : recipients) {
-                verify(statusHandler).handleSuccess(recipient, SUBJECT, BODY);
-            }
         }
     }
 
     private SmtpEmailSender createSender(final DelayedSmtpServer server) {
-        return createSender(server, mock(EmailOutboxStatusHandler.class));
+        var javaMailSender = new JavaMailSenderImpl();
+        javaMailSender.setHost(InetAddress.getLoopbackAddress().getHostAddress());
+        javaMailSender.setPort(server.serverSocket.getLocalPort());
+        javaMailSender.getJavaMailProperties().setProperty("mail.smtp.connectiontimeout", "1000");
+        javaMailSender.getJavaMailProperties().setProperty("mail.smtp.timeout", String.valueOf(READ_TIMEOUT_MILLIS));
+        javaMailSender.getJavaMailProperties().setProperty("mail.smtp.quitwait", "false");
+        return new SmtpEmailSender(javaMailSender);
     }
 
     @Test
@@ -134,19 +135,6 @@ class SmtpReadTimeoutReproductionTest {
         }
     }
 
-    private SmtpEmailSender createSender(
-            final DelayedSmtpServer server,
-            final EmailOutboxStatusHandler statusHandler
-    ) {
-        var javaMailSender = new JavaMailSenderImpl();
-        javaMailSender.setHost(InetAddress.getLoopbackAddress().getHostAddress());
-        javaMailSender.setPort(server.serverSocket.getLocalPort());
-        javaMailSender.getJavaMailProperties().setProperty("mail.smtp.connectiontimeout", "1000");
-        javaMailSender.getJavaMailProperties().setProperty("mail.smtp.timeout", String.valueOf(READ_TIMEOUT_MILLIS));
-        javaMailSender.getJavaMailProperties().setProperty("mail.smtp.quitwait", "false");
-
-        return new SmtpEmailSender(javaMailSender, statusHandler);
-    }
 
     private void assertReadTimeout(final MailSendException failure) {
         assertThat(failure).isNotNull();
@@ -164,6 +152,7 @@ class SmtpReadTimeoutReproductionTest {
         private final AtomicInteger remainingFailures;
         private final long availableAtNanos;
         private final AtomicInteger acceptedMessages = new AtomicInteger();
+        private final AtomicInteger acceptedRecipients = new AtomicInteger();
         private final Thread worker;
         private volatile Socket clientSocket;
         private volatile Throwable serverFailure;
@@ -219,6 +208,9 @@ class SmtpReadTimeoutReproductionTest {
                     } else if (command.equals("QUIT")) {
                         reply(writer, "221 bye");
                         return;
+                    } else if (command.startsWith("RCPT TO:")) {
+                        acceptedRecipients.incrementAndGet();
+                        reply(writer, "250 recipient accepted");
                     } else {
                         reply(writer, "250 OK");
                     }

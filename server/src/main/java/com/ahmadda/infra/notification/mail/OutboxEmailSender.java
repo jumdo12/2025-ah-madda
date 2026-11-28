@@ -5,21 +5,20 @@ import com.ahmadda.infra.notification.mail.outbox.EmailOutboxRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
+import java.util.UUID;
 
 @RequiredArgsConstructor
 public class OutboxEmailSender implements EmailSender {
 
     private final EmailOutboxRepository emailOutboxRepository;
-    private final EmailSender delegate;
+    private final boolean failoverEnabled;
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void sendEmails(final List<String> recipientEmails, final String subject, final String body) {
-        saveAndSend(null, recipientEmails, subject, body);
+        saveOutboxes(null, recipientEmails, subject, body);
     }
 
     @Override
@@ -30,29 +29,21 @@ public class OutboxEmailSender implements EmailSender {
             final String subject,
             final String body
     ) {
-        saveAndSend(eventId, recipientEmails, subject, body);
+        saveOutboxes(eventId, recipientEmails, subject, body);
     }
 
-    private void saveAndSend(
+    private void saveOutboxes(
             final Long eventId,
             final List<String> recipientEmails,
             final String subject,
             final String body
     ) {
+        String requestId = UUID.randomUUID().toString();
         List<EmailOutbox> outboxes = recipientEmails.stream()
-                .map(recipientEmail -> EmailOutbox.createNow(eventId, recipientEmail, subject, body))
+                .map(recipientEmail -> EmailOutbox.createNow(
+                        eventId, recipientEmail, subject, body, failoverEnabled, requestId
+                ))
                 .toList();
         emailOutboxRepository.saveAll(outboxes);
-
-        registerAfterCommitSend(recipientEmails, subject, body);
-    }
-
-    private void registerAfterCommitSend(final List<String> recipientEmails, final String subject, final String body) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                delegate.sendEmails(recipientEmails, subject, body);
-            }
-        });
     }
 }
