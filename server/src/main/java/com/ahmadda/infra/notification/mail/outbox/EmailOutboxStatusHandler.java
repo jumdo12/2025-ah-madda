@@ -42,6 +42,17 @@ public class EmailOutboxStatusHandler {
                 .orElseThrow(() -> new EmailOutboxException("존재하지 않는 아웃박스입니다."));
     }
 
+    @Transactional
+    public void handleExhausted(
+            final String recipientEmail,
+            final String subject,
+            final String body,
+            final Throwable cause
+    ) {
+        EmailOutbox outbox = getOutbox(recipientEmail, subject, body);
+        outbox.markDeadLetter(LocalDateTime.now(), failureReason(cause));
+    }
+
     private String failureReason(final Throwable cause) {
         if (cause.getMessage() != null) {
             return cause.getMessage();

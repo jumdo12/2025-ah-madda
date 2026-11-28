@@ -16,6 +16,34 @@ class EmailOutboxStatusHandlerTest extends IntegrationTest {
     private EmailOutboxRepository emailOutboxRepository;
 
     @Test
+    void 재시도가_종료되면_기존_레코드에_최종실패와_사유를_보존한다() {
+        var outbox = emailOutboxRepository.save(EmailOutbox.createNow(null, "dead@email.com", "subject", "body"));
+
+        sut.handleExhausted("dead@email.com", "subject", "body", new IllegalStateException("SMTP unavailable"));
+
+        var updated = emailOutboxRepository.findById(outbox.getId()).orElseThrow();
+        assertSoftly(softly -> {
+            softly.assertThat(updated.getStatus()).isEqualTo(EmailDeliveryStatus.DEAD_LETTER);
+            softly.assertThat(updated.getFailedAt()).isNotNull();
+            softly.assertThat(updated.getFailureReason()).isEqualTo("SMTP unavailable");
+        });
+    }
+
+    @Test
+    void 이미_발송된_수신자는_다른_수신자의_최종실패로_덮어쓰지_않는다() {
+        var outbox = emailOutboxRepository.save(EmailOutbox.createNow(null, "sent@email.com", "subject", "body"));
+        sut.handleSuccess("sent@email.com", "subject", "body");
+
+        sut.handleExhausted("sent@email.com", "subject", "body", new IllegalStateException("SMTP unavailable"));
+
+        var updated = emailOutboxRepository.findById(outbox.getId()).orElseThrow();
+        assertSoftly(softly -> {
+            softly.assertThat(updated.getStatus()).isEqualTo(EmailDeliveryStatus.SENT);
+            softly.assertThat(updated.getFailureReason()).isNull();
+        });
+    }
+
+    @Test
     void 발송에_성공하면_이력을_삭제하지_않고_SENT로_변경한다() {
         // given
         var subject = "아맞다 이벤트 안내";

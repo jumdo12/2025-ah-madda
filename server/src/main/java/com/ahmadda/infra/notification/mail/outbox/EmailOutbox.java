@@ -84,11 +84,20 @@ public class EmailOutbox {
     }
 
     public void markFailed(final LocalDateTime failedAt, final String failureReason) {
-        if (status == EmailDeliveryStatus.SENT) {
+        if (status == EmailDeliveryStatus.SENT || status == EmailDeliveryStatus.DEAD_LETTER) {
             return;
         }
 
         this.status = EmailDeliveryStatus.FAILED;
+        this.failedAt = failedAt;
+        this.failureReason = truncate(failureReason);
+    }
+
+    public void markDeadLetter(final LocalDateTime failedAt, final String failureReason) {
+        if (status == EmailDeliveryStatus.SENT) {
+            return;
+        }
+        this.status = EmailDeliveryStatus.DEAD_LETTER;
         this.failedAt = failedAt;
         this.failureReason = truncate(failureReason);
     }

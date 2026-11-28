@@ -4,6 +4,7 @@ import com.ahmadda.domain.notification.EmailNotifier;
 import com.ahmadda.domain.notification.PushNotifier;
 import com.ahmadda.domain.notification.Reminder;
 import com.ahmadda.infra.notification.config.NotificationProperties;
+import com.ahmadda.infra.notification.mail.AsyncEmailSender;
 import com.ahmadda.infra.notification.mail.BccChunkingEmailSender;
 import com.ahmadda.infra.notification.mail.EmailSender;
 import com.ahmadda.infra.notification.mail.FailoverEmailSender;
@@ -68,50 +69,52 @@ public class MailConfig {
     @Bean
     public EmailSender outboxEmailSender(
             final EmailOutboxRepository emailOutboxRepository,
-            @Qualifier("failoverEmailSender") final EmailSender failoverEmailSender
+            @Qualifier("asyncFailoverEmailSender") final EmailSender failoverEmailSender
     ) {
-        return new OutboxEmailSender(emailOutboxRepository, failoverEmailSender);
+        return new OutboxEmailSender(emailOutboxRepository, new BccChunkingEmailSender(failoverEmailSender, 50));
     }
 
     @Bean
     public EmailSender gmailOnlyOutboxEmailSender(
             final EmailOutboxRepository emailOutboxRepository,
-            @Qualifier("gmailOnlyEmailSender") final EmailSender gmailOnlyEmailSender
+            @Qualifier("asyncGmailOnlyEmailSender") final EmailSender gmailOnlyEmailSender
     ) {
-        return new OutboxEmailSender(emailOutboxRepository, gmailOnlyEmailSender);
+        return new OutboxEmailSender(emailOutboxRepository, new BccChunkingEmailSender(gmailOnlyEmailSender, 100));
+    }
+
+    @Bean
+    public EmailSender asyncFailoverEmailSender(
+            @Qualifier("failoverEmailSender") final EmailSender failoverEmailSender,
+            final RetryRegistry retryRegistry,
+            final EmailOutboxStatusHandler emailOutboxStatusHandler
+    ) {
+        EmailSender retryable = new RetryableEmailSender(failoverEmailSender, retryRegistry, "failoverEmail", 4, 30000);
+        return new AsyncEmailSender(retryable, emailOutboxStatusHandler);
+    }
+
+    @Bean
+    public EmailSender asyncGmailOnlyEmailSender(
+            @Qualifier("gmailOnlyEmailSender") final EmailSender gmailOnlyEmailSender,
+            final RetryRegistry retryRegistry,
+            final EmailOutboxStatusHandler emailOutboxStatusHandler
+    ) {
+        EmailSender retryable = new RetryableEmailSender(gmailOnlyEmailSender, retryRegistry, "googleEmail", 4, 30000);
+        return new AsyncEmailSender(retryable, emailOutboxStatusHandler);
     }
 
     @Bean
     public EmailSender gmailOnlyEmailSender(
-            @Qualifier("googleChunkedEmailSender") final EmailSender googleChunkedEmailSender,
-            final EmailOutboxStatusHandler emailOutboxStatusHandler
-    ) {
-        return new GmailOnlyEmailSender(googleChunkedEmailSender, emailOutboxStatusHandler);
-    }
-
-    @Bean
-    public EmailSender googleChunkedEmailSender(
-            final RetryRegistry retryRegistry,
             @Qualifier("googleSmtpEmailSender") final EmailSender googleSmtpEmailSender
     ) {
-        EmailSender googleRetryable =
-                new RetryableEmailSender(googleSmtpEmailSender, retryRegistry, "googleEmail", 2, 1000);
-
-        return new BccChunkingEmailSender(googleRetryable, 100);
+        return new GmailOnlyEmailSender(googleSmtpEmailSender);
     }
 
     @Bean
     public EmailSender failoverEmailSender(
-            final RetryRegistry retryRegistry,
-            @Qualifier("googleChunkedEmailSender") final EmailSender googleChunkedEmailSender,
+            @Qualifier("googleSmtpEmailSender") final EmailSender googleSmtpEmailSender,
             @Qualifier("awsSmtpEmailSender") final EmailSender awsSmtpEmailSender
     ) {
-        EmailSender awsRetryable =
-                new RetryableEmailSender(awsSmtpEmailSender, retryRegistry, "awsEmail", 3, 1000);
-
-        EmailSender awsChunked = new BccChunkingEmailSender(awsRetryable, 50);
-
-        return new FailoverEmailSender(googleChunkedEmailSender, awsChunked);
+        return new FailoverEmailSender(googleSmtpEmailSender, awsSmtpEmailSender);
     }
 
     @Bean
